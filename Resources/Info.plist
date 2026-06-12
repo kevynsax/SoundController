@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+
+    <key>CFBundleExecutable</key>
+    <string>SoundTarget</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.kevyn.soundtarget</string>
+    <key>CFBundleName</key>
+    <string>SoundTarget</string>
+    <key>CFBundleDisplayName</key>
+    <string>SoundTarget</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.4</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>SoundTarget needs to capture application audio in order to route it to the output device you choose and control its volume.</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>LSMinimumSystemVersion</key>
+    <string>26.0</string>
+</dict>
+</plist>

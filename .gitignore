@@ -1,0 +1,14 @@
+# Build artifacts
+.build/
+build/
+DerivedData/
+
+# Swift Package Manager
+.swiftpm/
+
+# Xcode user state (window layout, breakpoints — not project data)
+xcuserdata/
+*.xcuserstate
+
+# macOS
+.DS_Store
