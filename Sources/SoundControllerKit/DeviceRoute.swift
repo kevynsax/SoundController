@@ -15,7 +15,7 @@ final class DeviceRoute {
     private var tapIDs: [AudioObjectID] = []
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var ioProcID: AudioDeviceIOProcID?
-    private let queue = DispatchQueue(label: "soundtarget.deviceroute", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "soundcontroller.deviceroute", qos: .userInteractive)
 
     private let volumeBox: VolumeBox
 
@@ -40,7 +40,7 @@ final class DeviceRoute {
         var tapDictionaries: [[String: Any]] = []
         for assignment in assignments {
             let tapDescription = CATapDescription(stereoMixdownOfProcesses: assignment.processObjectIDs)
-            tapDescription.name = "SoundTarget tap (\(assignment.bundleID))"
+            tapDescription.name = "SoundController tap (\(assignment.bundleID))"
             tapDescription.muteBehavior = .mutedWhenTapped
             tapDescription.isPrivate = true
             tapDescription.isExclusive = false
@@ -64,8 +64,8 @@ final class DeviceRoute {
             throw RouteError("Route has no output device.")
         }
         let description: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "SoundTarget route",
-            kAudioAggregateDeviceUIDKey: "soundtarget-\(UUID().uuidString)",
+            kAudioAggregateDeviceNameKey: "SoundController route",
+            kAudioAggregateDeviceUIDKey: "soundcontroller-\(UUID().uuidString)",
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,
             kAudioAggregateDeviceMainSubDeviceKey: mainUID,

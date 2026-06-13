@@ -1,6 +1,6 @@
 //
 //  SoundSlider.swift
-//  SoundTarget
+//  SoundController
 //
 //  Created by kevyn klava on 12/06/26.
 //

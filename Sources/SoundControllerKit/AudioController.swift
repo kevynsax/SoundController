@@ -222,7 +222,7 @@ public final class AudioController: ObservableObject {
         for id in CoreAudioUtils.outputDeviceIDs() {
             guard let uid = CoreAudioUtils.deviceUID(id),
                   let name = CoreAudioUtils.deviceName(id) else { continue }
-            if name.hasPrefix("SoundTarget") { continue }
+            if name.hasPrefix("SoundController") { continue }
             found.append(OutputDevice(
                 id: id,
                 uid: uid,
@@ -260,7 +260,7 @@ public final class AudioController: ObservableObject {
         for id in CoreAudioUtils.inputDeviceIDs() {
             guard let uid = CoreAudioUtils.deviceUID(id),
                   let name = CoreAudioUtils.deviceName(id) else { continue }
-            if name.hasPrefix("SoundTarget") { continue }
+            if name.hasPrefix("SoundController") { continue }
             inputs.append(OutputDevice(
                 id: id,
                 uid: uid,
@@ -277,7 +277,7 @@ public final class AudioController: ObservableObject {
     }
 
     private func refreshApps() {
-        let ownBundleID = Bundle.main.bundleIdentifier ?? "com.kevyn.soundtarget"
+        let ownBundleID = Bundle.main.bundleIdentifier ?? "com.kevyn.soundcontroller"
 
         var audioByBundle: [String: [(process: AudioObjectID, playing: Bool)]] = [:]
         for process in CoreAudioUtils.processObjectList() {

@@ -140,7 +140,7 @@ enum CoreAudioUtils {
         }
         let description: [String: Any] = [
             kAudioAggregateDeviceNameKey: name,
-            kAudioAggregateDeviceUIDKey: "soundtarget-multi-\(UUID().uuidString)",
+            kAudioAggregateDeviceUIDKey: "soundcontroller-multi-\(UUID().uuidString)",
             kAudioAggregateDeviceIsStackedKey: true,
             kAudioAggregateDeviceIsPrivateKey: false,
             kAudioAggregateDeviceMainSubDeviceKey: mainUID,

@@ -2,22 +2,22 @@
 import PackageDescription
 
 let package = Package(
-    name: "SoundTarget",
+    name: "SoundController",
     platforms: [
         .macOS("26.0")
     ],
     products: [
-        .library(name: "SoundTargetKit", targets: ["SoundTargetKit"])
+        .library(name: "SoundControllerKit", targets: ["SoundControllerKit"])
     ],
     targets: [
         .target(
-            name: "SoundTargetKit",
-            path: "Sources/SoundTargetKit"
+            name: "SoundControllerKit",
+            path: "Sources/SoundControllerKit"
         ),
         .executableTarget(
-            name: "SoundTarget",
-            dependencies: ["SoundTargetKit"],
-            path: "Sources/SoundTarget"
+            name: "SoundController",
+            dependencies: ["SoundControllerKit"],
+            path: "Sources/SoundController"
         )
     ]
 )

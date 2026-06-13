@@ -1,8 +1,8 @@
 import SwiftUI
-import SoundTargetKit
+import SoundControllerKit
 
 @main
-struct SoundTargetApp: App {
+struct SoundControllerApp: App {
     @StateObject private var controller = AudioController()
 
     var body: some Scene {

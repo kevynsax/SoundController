@@ -1,7 +1,7 @@
 import SwiftUI
 import CoreAudio
 
-struct CreateOutputView: View {
+struct MultiOutputView: View {
     @EnvironmentObject private var controller: AudioController
     var editing: OutputDevice?
     let onBack: () -> Void

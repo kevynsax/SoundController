@@ -14,7 +14,7 @@ public struct ContentView: View {
     public var body: some View {
         Group {
             if showingCreateOutput {
-                CreateOutputView(editing: editingDevice) {
+                MultiOutputView(editing: editingDevice) {
                     showingCreateOutput = false
                     editingDevice = nil
                 }
@@ -67,15 +67,9 @@ public struct ContentView: View {
                         }
                     }
 
-                    Divider().padding(.vertical, 6)
-                    sectionLabel("Apps")
-                    if controller.apps.isEmpty {
-                        Text("No apps playing audio")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 4)
-                    } else {
+                    if !controller.apps.isEmpty {
+                        Divider().padding(.vertical, 6)
+                        sectionLabel("Apps")
                         ForEach(controller.apps) { app in
                             AppAssignmentRow(app: app)
                         }
