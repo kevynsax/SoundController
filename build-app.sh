@@ -17,6 +17,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 cp ".build/release/SoundTarget" "$APP/Contents/MacOS/SoundTarget"
 cp "Resources/Info.plist" "$APP/Contents/Info.plist"
+cp "Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
 echo "==> Codesigning (ad-hoc)..."
 codesign --force --deep --sign - "$APP"

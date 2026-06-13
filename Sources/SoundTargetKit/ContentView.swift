@@ -1,30 +1,62 @@
 import SwiftUI
 import AppKit
+import CoreAudio
 
 public struct ContentView: View {
     @EnvironmentObject private var controller: AudioController
 
-    /// Measured natural height of the scroll content (see onGeometryChange).
     @State private var scrollContentHeight: CGFloat = 0
+    @State private var showingCreateOutput = false
+    @State private var editingDevice: OutputDevice?
 
     public init() {}
 
     public var body: some View {
+        Group {
+            if showingCreateOutput {
+                CreateOutputView(editing: editingDevice) {
+                    showingCreateOutput = false
+                    editingDevice = nil
+                }
+            } else {
+                mainView
+            }
+        }
+        .frame(width: 340)
+    }
+
+    private var mainView: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
-                    // 1. Output: click a device to make it the system default.
-                    sectionLabel("Output")
-                    ForEach(controller.devices) { device in
-                        DeviceRow(device: device) {
-                            controller.setDefaultDevice(device)
+                    HStack {
+                        sectionLabel("Output")
+                        Spacer()
+                        Button {
+                            showingCreateOutput = true
+                        } label: {
+                            Image(systemName: "plus")
                         }
+                        .buttonStyle(.borderless)
+                        .padding(.trailing, 12)
+                        .help("Create a multi-output device")
+                    }
+                    ForEach(controller.devices) { device in
+                        DeviceRow(
+                            device: device,
+                            select: { controller.setDefaultDevice(device) },
+                            onEdit: device.transport == kAudioDeviceTransportTypeAggregate
+                                ? {
+                                    editingDevice = device
+                                    showingCreateOutput = true
+                                }
+                                : nil
+                        )
                     }
 
-                    // Shown only while something is capturing the microphone.
                     if controller.micInUse {
                         Divider().padding(.vertical, 6)
                         sectionLabel("Input")
@@ -35,7 +67,6 @@ public struct ContentView: View {
                         }
                     }
 
-                    // 2. Apps: choose the output for each playing app.
                     Divider().padding(.vertical, 6)
                     sectionLabel("Apps")
                     if controller.apps.isEmpty {
@@ -50,24 +81,34 @@ public struct ContentView: View {
                         }
                     }
 
-                    // 3. Volume for each routed device.
                     if !controller.routedDevices.isEmpty {
                         Divider().padding(.vertical, 6)
                         sectionLabel("Volumes")
                         ForEach(controller.routedDevices) { device in
-                            RoutedDeviceVolumeRow(device: device)
+                            if let members = controller.aggregateSubDevices[device.uid],
+                               !members.isEmpty {
+                                ForEach(members) { sub in
+                                    RoutedDeviceVolumeRow(
+                                        device: sub,
+                                        get: { Double(controller.hardwareVolume(for: sub.id) ?? 1) },
+                                        set: { controller.setHardwareVolume(Float($0), for: sub) }
+                                    )
+                                }
+                            } else {
+                                RoutedDeviceVolumeRow(
+                                    device: device,
+                                    get: { Double(controller.volume(forDevice: device.uid)) },
+                                    set: { controller.setVolume(Float($0), forDevice: device.uid) }
+                                )
+                            }
                         }
                     }
                 }
                 .padding(.top, 6)
                 .padding(.bottom, 8)
-                // Report the content's real height so the panel hugs it
-                // exactly — no estimates, no leftover gap.
                 .onGeometryChange(for: CGFloat.self) { proxy in
                     proxy.size.height
                 } action: { newValue in
-                    // Ignore sub-point jitter, and resize without animating —
-                    // otherwise every click makes the panel "breathe".
                     guard abs(newValue - scrollContentHeight) > 1 else { return }
                     var transaction = Transaction()
                     transaction.disablesAnimations = true
@@ -104,14 +145,29 @@ public struct ContentView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Sound").font(.headline)
 
-            // Master volume of the default output device, like the native widget.
-            SoundSlider(
-                get: { Double(controller.systemVolume ?? 1) },
-                set: { controller.setSystemVolume(Float($0)) }
-            )
-            .disabled(controller.systemVolume == nil)
+            if controller.defaultSubDevices.isEmpty {
+                SoundSlider(
+                    get: { Double(controller.systemVolume ?? 1) },
+                    set: { controller.setSystemVolume(Float($0)) }
+                )
+                .disabled(controller.systemVolume == nil)
+            } else {
+                ForEach(controller.defaultSubDevices) { sub in
+                    HStack(spacing: 8) {
+                        Text(sub.name)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .frame(width: 90, alignment: .leading)
+                        SoundSlider(
+                            leadingSymbol: sub.symbolName,
+                            get: { Double(controller.hardwareVolume(for: sub.id) ?? 1) },
+                            set: { controller.setHardwareVolume(Float($0), for: sub) }
+                        )
+                        .disabled(controller.hardwareVolume(for: sub.id) == nil)
+                    }
+                }
+            }
 
-            // While the mic is live: input gain, aligned under the output slider.
             if controller.micInUse {
                 SoundSlider(
                     leadingSymbol: "mic",
@@ -128,49 +184,57 @@ public struct ContentView: View {
     private var footer: some View {
         VStack(spacing: 0) {
             ButtonOnList(title: "Sound settings...", action: controller.openSoundSettings)
-            ButtonOnList(title: "MIDI options", action: controller.openAudioMIDISetup)
         }
         .padding(.vertical, 4)
     }
 }
 
-/// Device row (Output and Input sections): hover-highlighted, click runs
-/// `select`. The default device is tinted with the accent color.
 private struct DeviceRow: View {
     let device: OutputDevice
     let select: () -> Void
+    var onEdit: (() -> Void)?
 
     @State private var isHovering = false
 
     var body: some View {
-        Button {
-            select()
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: device.symbolName)
-                    .foregroundStyle(device.isDefault ? Color.accentColor : .primary)
-                    .frame(width: 20)
-                Text(device.name)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
+        HStack(spacing: 4) {
+            Button {
+                select()
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: device.symbolName)
+                        .foregroundStyle(device.isDefault ? Color.accentColor : .primary)
+                        .frame(width: 20)
+                    Text(device.name)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
             }
-            .padding(.vertical, 5)
-            .padding(.horizontal, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isHovering ? Color.primary.opacity(0.1) : .clear)
-            )
-            .contentShape(Rectangle())
-            .animation(.easeInOut(duration: 0.12), value: isHovering)
+            .buttonStyle(.plain)
+
+            if let onEdit {
+                Button(action: onEdit) {
+                    Image(systemName: "pencil")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Edit this output")
+            }
         }
-        .buttonStyle(.plain)
+        .padding(.vertical, 5)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isHovering ? Color.primary.opacity(0.1) : .clear)
+        )
+        .animation(.easeInOut(duration: 0.12), value: isHovering)
         .onHover { isHovering = $0 }
         .padding(.horizontal, 4)
     }
 }
 
-/// Apps section row: app icon + name, with a menu to pick its output.
 private struct AppAssignmentRow: View {
     @EnvironmentObject private var controller: AudioController
     let app: AudioApp
@@ -183,16 +247,16 @@ private struct AppAssignmentRow: View {
             Spacer(minLength: 8)
             Menu {
                 Button("Default") {
-                    controller.assign(app.bundleID, to: nil)
+                    controller.assign(app.id, to: nil)
                 }
                 Divider()
                 ForEach(controller.devices) { device in
                     Button(device.name) {
-                        controller.assign(app.bundleID, to: device.uid)
+                        controller.assign(app.id, to: device.uid)
                     }
                 }
             } label: {
-                Text(controller.assignedDeviceName(for: app.bundleID) ?? "Default")
+                Text(controller.assignedDeviceName(for: app.id) ?? "Default")
                     .foregroundStyle(.secondary)
             }
             .menuStyle(.borderlessButton)
@@ -215,10 +279,10 @@ private struct AppAssignmentRow: View {
     }
 }
 
-/// Routed-devices section row: device + its volume slider.
 private struct RoutedDeviceVolumeRow: View {
-    @EnvironmentObject private var controller: AudioController
     let device: OutputDevice
+    let get: () -> Double
+    let set: (Double) -> Void
 
     var body: some View {
         HStack(spacing: 8) {
@@ -228,10 +292,7 @@ private struct RoutedDeviceVolumeRow: View {
                 .font(.callout)
                 .lineLimit(1)
                 .frame(width: 100, alignment: .leading)
-            SoundSlider(
-                get: { Double(controller.volume(forDevice: device.uid)) },
-                set: { controller.setVolume(Float($0), forDevice: device.uid) }
-            )
+            SoundSlider(get: get, set: set)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 4)

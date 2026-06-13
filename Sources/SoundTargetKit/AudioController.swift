@@ -2,86 +2,140 @@ import Foundation
 import AppKit
 import CoreAudio
 import Combine
+import ServiceManagement
 
-/// Central state: output devices, playing apps, and device-centric routes.
 @MainActor
 public final class AudioController: ObservableObject {
 
     @Published private(set) var apps: [AudioApp] = []
     @Published private(set) var devices: [OutputDevice] = []
     @Published private(set) var inputDevices: [OutputDevice] = []
-    /// True while any process is capturing from the microphone.
     @Published private(set) var micInUse = false
     @Published private(set) var defaultDeviceName: String = ""
-    /// Hardware volume of the default output device; nil when it has no
-    /// volume control (e.g. multi-output devices).
     @Published private(set) var systemVolume: Float?
-    /// Input gain of the default input device; nil when not adjustable.
     @Published private(set) var inputVolume: Float?
-    /// App bundle ID -> output device UID it is assigned to.
     @Published private(set) var assignments: [String: String] = [:]
-    /// Output device UID -> volume (0...1) applied to everything routed there.
     @Published private(set) var deviceVolumes: [String: Float] = [:]
+    @Published private(set) var aggregateSubDevices: [String: [OutputDevice]] = [:]
+    @Published private(set) var hardwareVolumes: [AudioObjectID: Float] = [:]
     @Published var lastError: String?
     @Published private(set) var diagnostics: String = ""
 
-    /// Output device UID -> active route.
     private var activeRoutes: [String: DeviceRoute] = [:]
 
-    /// Input pinning: after we change the output, macOS may auto-switch the
-    /// input (Bluetooth mic grab). While the deadline is active, any change
-    /// of the default input is immediately reverted to the pinned device.
     private var pinnedInputID: AudioObjectID?
     private var inputPinDeadline: Date?
     private var refreshTimer: Timer?
     private var listenerBlocks: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
 
     public init() {
+        if SMAppService.mainApp.status != .enabled {
+            try? SMAppService.mainApp.register()
+        }
         refresh()
         installListeners()
-        // Periodic refresh keeps the playing-apps list current.
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
     }
 
-    // MARK: - Public API (used by the UI)
-
-    /// Apps currently routed to the given device.
     func apps(on deviceUID: String) -> [AudioApp] {
-        apps.filter { assignments[$0.bundleID] == deviceUID }
+        apps.filter { assignments[$0.id] == deviceUID }
     }
 
-    /// Playing apps not yet routed to the given device (candidates for "Add").
     func availableApps(for deviceUID: String) -> [AudioApp] {
-        apps.filter { assignments[$0.bundleID] != deviceUID }
+        apps.filter { assignments[$0.id] != deviceUID }
     }
 
-    /// Assign an app to a device; `nil` removes the assignment (app plays
-    /// normally on the system default again).
     func assign(_ bundleID: String, to deviceUID: String?) {
         assignments[bundleID] = deviceUID
         reconcileAll()
     }
 
-    /// Menu bar icon mirroring the current default output device
-    /// (public: read by the app target for the MenuBarExtra label).
     public var menuBarSymbolName: String {
-        devices.first(where: \.isDefault)?.symbolName ?? "speaker.wave.2"
+        guard let def = devices.first(where: \.isDefault) else { return "speaker.wave.2" }
+        switch def.transport {
+        case kAudioDeviceTransportTypeAggregate,
+             kAudioDeviceTransportTypeBuiltIn:
+            return "speaker.wave.2"
+        default:
+            return def.symbolName
+        }
     }
 
-    /// Name of the current default input device.
     var defaultInputName: String {
         inputDevices.first(where: \.isDefault)?.name ?? ""
     }
 
-    /// Devices that currently have at least one app routed to them.
     var routedDevices: [OutputDevice] {
         devices.filter { device in assignments.values.contains(device.uid) }
     }
 
-    /// Makes a device the system default input. Explicit user choice
-    /// overrides any active pin.
+    var defaultSubDevices: [OutputDevice] {
+        guard let def = devices.first(where: \.isDefault) else { return [] }
+        return aggregateSubDevices[def.uid] ?? []
+    }
+
+    func hardwareVolume(for deviceID: AudioObjectID) -> Float? {
+        hardwareVolumes[deviceID]
+    }
+
+    func setHardwareVolume(_ volume: Float, for device: OutputDevice) {
+        if CoreAudioUtils.setOutputVolume(volume, for: device.id) {
+            hardwareVolumes[device.id] = volume
+        }
+    }
+
+    @discardableResult
+    func createMultiOutput(name: String, deviceUIDs: [String]) -> Bool {
+        do {
+            let newID = try CoreAudioUtils.createMultiOutputDevice(name: name, subDeviceUIDs: deviceUIDs)
+            makeDefaultOutput(newID)
+            refresh()
+            return true
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    func updateMultiOutput(_ device: OutputDevice, name: String, deviceUIDs: [String]) -> Bool {
+        let wasDefault = device.isDefault
+        let oldUID = device.uid
+        do {
+            let newID = try CoreAudioUtils.createMultiOutputDevice(name: name, subDeviceUIDs: deviceUIDs)
+            if let newUID = CoreAudioUtils.deviceUID(newID) {
+                for (bundleID, uid) in assignments where uid == oldUID {
+                    assignments[bundleID] = newUID
+                }
+            }
+            if wasDefault { makeDefaultOutput(newID) }
+            AudioHardwareDestroyAggregateDevice(device.id)
+            refresh()
+            return true
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
+    }
+
+    func destroyMultiOutput(_ device: OutputDevice) {
+        let status = AudioHardwareDestroyAggregateDevice(device.id)
+        guard status == noErr else {
+            lastError = "Could not delete \(device.name) (status \(status))."
+            return
+        }
+        assignments = assignments.filter { $0.value != device.uid }
+        refresh()
+    }
+
+    private func makeDefaultOutput(_ deviceID: AudioObjectID) {
+        pinnedInputID = CoreAudioUtils.defaultInputDeviceID()
+        inputPinDeadline = Date().addingTimeInterval(10)
+        _ = CoreAudioUtils.setDefaultOutputDevice(deviceID)
+    }
+
     func setDefaultInput(_ device: OutputDevice) {
         pinnedInputID = device.id
         if CoreAudioUtils.setDefaultInputDevice(device.id) {
@@ -91,7 +145,6 @@ public final class AudioController: ObservableObject {
         }
     }
 
-    /// Sets the hardware volume of the current default output device.
     func setSystemVolume(_ volume: Float) {
         guard let defaultID = CoreAudioUtils.defaultOutputDeviceID() else { return }
         if CoreAudioUtils.setOutputVolume(volume, for: defaultID) {
@@ -99,7 +152,6 @@ public final class AudioController: ObservableObject {
         }
     }
 
-    /// Sets the input gain of the current default input device.
     func setInputVolume(_ volume: Float) {
         guard let defaultID = CoreAudioUtils.defaultInputDeviceID() else { return }
         if CoreAudioUtils.setInputVolume(volume, for: defaultID) {
@@ -107,21 +159,11 @@ public final class AudioController: ObservableObject {
         }
     }
 
-    /// Makes a device the system default output (native widget behavior).
-    /// The current input is pinned for a window of time; the input listener
-    /// reverts any automatic switch the OS attempts (Bluetooth mic grab).
     func setDefaultDevice(_ device: OutputDevice) {
-        pinnedInputID = CoreAudioUtils.defaultInputDeviceID()
-        inputPinDeadline = Date().addingTimeInterval(10)
-
-        guard CoreAudioUtils.setDefaultOutputDevice(device.id) else {
-            lastError = "Could not set \(device.name) as default output."
-            return
-        }
+        makeDefaultOutput(device.id)
         refresh()
     }
 
-    /// Display name of the device an app is assigned to, or nil for Default.
     func assignedDeviceName(for bundleID: String) -> String? {
         guard let uid = assignments[bundleID] else { return nil }
         return devices.first { $0.uid == uid }?.name
@@ -133,7 +175,6 @@ public final class AudioController: ObservableObject {
 
     func setVolume(_ volume: Float, forDevice deviceUID: String) {
         deviceVolumes[deviceUID] = volume
-        // Fast path: adjust the live route's gain without rebuilding.
         if let route = activeRoutes[deviceUID] {
             route.volume = volume
         }
@@ -155,12 +196,6 @@ public final class AudioController: ObservableObject {
         NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Audio MIDI Setup.app"))
     }
 
-    // MARK: - Refresh
-
-    /// Assigns only when the value changed: @Published fires on every
-    /// assignment regardless of equality, and each firing re-evaluates
-    /// every view observing this object. Skipping no-op assignments means
-    /// the 3-second refresh leaves untouched sections alone.
     private func setIfChanged<T: Equatable>(
         _ keyPath: ReferenceWritableKeyPath<AudioController, T>, _ value: T
     ) {
@@ -187,7 +222,6 @@ public final class AudioController: ObservableObject {
         for id in CoreAudioUtils.outputDeviceIDs() {
             guard let uid = CoreAudioUtils.deviceUID(id),
                   let name = CoreAudioUtils.deviceName(id) else { continue }
-            // Skip our own private aggregates (normally hidden, but be safe).
             if name.hasPrefix("SoundTarget") { continue }
             found.append(OutputDevice(
                 id: id,
@@ -197,8 +231,6 @@ public final class AudioController: ObservableObject {
                 isDefault: id == defaultID
             ))
         }
-        // Stable, alphabetical order — the default device is highlighted,
-        // not moved, so rows don't jump when you click one.
         setIfChanged(\.devices, found.sorted {
             $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         })
@@ -206,7 +238,23 @@ public final class AudioController: ObservableObject {
         setIfChanged(\.defaultDeviceName, devices.first(where: \.isDefault)?.name ?? "")
         setIfChanged(\.systemVolume, defaultID.flatMap { CoreAudioUtils.outputVolume($0) })
 
-        // Input devices, with the default input flagged.
+        var aggregates: [String: [OutputDevice]] = [:]
+        for device in devices where device.transport == kAudioDeviceTransportTypeAggregate {
+            let subIDs = CoreAudioUtils.aggregateSubDeviceIDs(device.id)
+            aggregates[device.uid] = subIDs.compactMap { subID in
+                devices.first { $0.id == subID }
+            }
+        }
+        setIfChanged(\.aggregateSubDevices, aggregates)
+
+        var volumes: [AudioObjectID: Float] = [:]
+        for device in devices {
+            if let volume = CoreAudioUtils.outputVolume(device.id) {
+                volumes[device.id] = volume
+            }
+        }
+        setIfChanged(\.hardwareVolumes, volumes)
+
         let defaultInputID = CoreAudioUtils.defaultInputDeviceID()
         var inputs: [OutputDevice] = []
         for id in CoreAudioUtils.inputDeviceIDs() {
@@ -225,17 +273,13 @@ public final class AudioController: ObservableObject {
             $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         })
         setIfChanged(\.inputVolume, defaultInputID.flatMap { CoreAudioUtils.inputVolume($0) })
-        // Mic in use = the default input device has active IO. (Scanning
-        // processes for input is unreliable: system daemons report input
-        // while merely syncing multi-output devices.)
         setIfChanged(\.micInUse, defaultInputID.map { CoreAudioUtils.isDeviceRunningSomewhere($0) } ?? false)
     }
 
     private func refreshApps() {
         let ownBundleID = Bundle.main.bundleIdentifier ?? "com.kevyn.soundtarget"
 
-        // Group Core Audio process objects by their host app's bundle ID.
-        var audioByBundle: [String: (ids: [AudioObjectID], playing: Bool)] = [:]
+        var audioByBundle: [String: [(process: AudioObjectID, playing: Bool)]] = [:]
         for process in CoreAudioUtils.processObjectList() {
             guard let rawBundleID = CoreAudioUtils.readString(process, kAudioProcessPropertyBundleID),
                   !rawBundleID.isEmpty else { continue }
@@ -243,45 +287,58 @@ public final class AudioController: ObservableObject {
             if appBundleID == ownBundleID { continue }
 
             let isPlaying = (CoreAudioUtils.readInt32(process, kAudioProcessPropertyIsRunningOutput) ?? 0) == 1
-
-            var entry = audioByBundle[appBundleID] ?? ([], false)
-            entry.ids.append(process)
-            entry.playing = entry.playing || isPlaying
-            audioByBundle[appBundleID] = entry
+            audioByBundle[appBundleID, default: []].append((process, isPlaying))
         }
 
         var result: [AudioApp] = []
-        for (bundleID, entry) in audioByBundle {
-            // Keep apps that are playing now, or already assigned somewhere
-            // (so a paused-but-routed app doesn't vanish from its device).
-            guard entry.playing || assignments[bundleID] != nil else { continue }
+        for (bundleID, processes) in audioByBundle {
+            let playing = processes.filter(\.playing).map(\.process).sorted()
+            let isAssigned = assignments.keys.contains {
+                $0 == bundleID || $0.hasPrefix(bundleID + "/")
+            }
+            guard !playing.isEmpty || isAssigned else { continue }
 
             let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first
+            guard running?.activationPolicy == .regular || isAssigned else { continue }
 
-            // Hide background daemons (CoreSpeech, PowerChime, ...): only
-            // Dock-visible apps are listed, unless already assigned.
-            guard running?.activationPolicy == .regular || assignments[bundleID] != nil else { continue }
+            let baseName = running?.localizedName ?? Self.fallbackName(for: bundleID)
+            let icon = running?.icon
 
-            result.append(AudioApp(
-                bundleID: bundleID,
-                name: running?.localizedName ?? Self.fallbackName(for: bundleID),
-                icon: running?.icon,
-                processObjectIDs: entry.ids.sorted()
-            ))
+            if playing.count > 1 {
+                for (index, process) in playing.enumerated() {
+                    result.append(AudioApp(
+                        id: "\(bundleID)/\(process)",
+                        bundleID: bundleID,
+                        name: "\(baseName) – player \(index + 1)",
+                        icon: icon,
+                        processObjectIDs: [process]
+                    ))
+                }
+            } else {
+                result.append(AudioApp(
+                    id: bundleID,
+                    bundleID: bundleID,
+                    name: baseName,
+                    icon: icon,
+                    processObjectIDs: processes.map(\.process).sorted()
+                ))
+            }
         }
 
         setIfChanged(\.apps, result.sorted {
             $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         })
 
-        // Drop assignments for apps that disappeared entirely.
-        let known = Set(apps.map(\.bundleID))
+        let known = Set(apps.map(\.id))
         setIfChanged(\.assignments, assignments.filter { known.contains($0.key) })
     }
 
-    /// Maps helper-process bundle IDs to their host app where possible
-    /// (e.g. "com.google.Chrome.helper" -> "com.google.Chrome").
+    private static let bundleAliases: [String: String] = [
+        "com.apple.WebKit.GPU": "com.apple.Safari"
+    ]
+
     private static func canonicalBundleID(_ bundleID: String) -> String {
+        if let alias = bundleAliases[bundleID] { return alias }
         for app in NSWorkspace.shared.runningApplications {
             guard let appBundleID = app.bundleIdentifier else { continue }
             if bundleID == appBundleID { return appBundleID }
@@ -294,38 +351,32 @@ public final class AudioController: ObservableObject {
         bundleID.split(separator: ".").last.map(String.init)?.capitalized ?? bundleID
     }
 
-    // MARK: - Route reconciliation
-
-    /// Builds the desired per-device assignment groups and diffs them
-    /// against the active routes: untouched routes keep running, changed
-    /// ones are rebuilt, abandoned ones are stopped.
     private func reconcileAll() {
-        // Desired state: device UID -> app assignments (only apps that
-        // currently have audio processes can be tapped).
         var desired: [String: [DeviceRoute.AppAssignment]] = [:]
-        for (bundleID, deviceUID) in assignments {
-            guard let app = apps.first(where: { $0.bundleID == bundleID }),
+        for (appID, deviceUID) in assignments {
+            guard let app = apps.first(where: { $0.id == appID }),
                   !app.processObjectIDs.isEmpty else { continue }
             desired[deviceUID, default: []].append(
-                DeviceRoute.AppAssignment(bundleID: bundleID, processObjectIDs: app.processObjectIDs)
+                DeviceRoute.AppAssignment(bundleID: appID, processObjectIDs: app.processObjectIDs)
             )
         }
 
-        // Stop or rebuild existing routes that no longer match.
         for (deviceUID, route) in activeRoutes {
-            if let wanted = desired[deviceUID], route.matches(wanted) {
+            if let wanted = desired[deviceUID],
+               route.matches(wanted),
+               route.outputDeviceUIDs == resolvedOutputUIDs(for: deviceUID) {
                 route.volume = volume(forDevice: deviceUID)
-                desired[deviceUID] = nil   // up to date, nothing to start
+                desired[deviceUID] = nil
             } else {
                 route.stop()
                 activeRoutes[deviceUID] = nil
             }
         }
 
-        // Start routes for what's left in the desired state.
         for (deviceUID, wanted) in desired {
+            guard let outputUIDs = resolvedOutputUIDs(for: deviceUID) else { continue }
             let route = DeviceRoute(
-                outputDeviceUID: deviceUID,
+                outputDeviceUIDs: outputUIDs,
                 assignments: wanted,
                 volume: volume(forDevice: deviceUID)
             )
@@ -335,7 +386,6 @@ public final class AudioController: ObservableObject {
                 lastError = nil
             } catch {
                 lastError = error.localizedDescription
-                // Revert these assignments so the UI reflects reality.
                 for assignment in wanted {
                     assignments[assignment.bundleID] = nil
                 }
@@ -343,7 +393,15 @@ public final class AudioController: ObservableObject {
         }
     }
 
-    // MARK: - Change listeners
+    private func resolvedOutputUIDs(for deviceUID: String) -> [String]? {
+        guard let device = devices.first(where: { $0.uid == deviceUID }) else { return nil }
+        if device.transport == kAudioDeviceTransportTypeAggregate {
+            let members = aggregateSubDevices[device.uid] ?? []
+            let uids = members.map(\.uid)
+            return uids.isEmpty ? nil : uids
+        }
+        return [deviceUID]
+    }
 
     private func installListeners() {
         let selectors: [AudioObjectPropertySelector] = [
@@ -360,7 +418,6 @@ public final class AudioController: ObservableObject {
             listenerBlocks.append((addr, block))
         }
 
-        // Default input gets its own listener so we can enforce the pin.
         var inputAddr = CoreAudioUtils.address(kAudioHardwarePropertyDefaultInputDevice)
         let inputBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             Task { @MainActor in self?.defaultInputChanged() }
@@ -370,7 +427,6 @@ public final class AudioController: ObservableObject {
     }
 
     private func defaultInputChanged() {
-        // Inside the pin window, undo any switch we didn't ask for.
         if let pinned = pinnedInputID,
            let deadline = inputPinDeadline,
            Date() < deadline,

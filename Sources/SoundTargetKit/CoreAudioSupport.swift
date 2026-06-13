@@ -2,7 +2,6 @@ import Foundation
 import CoreAudio
 import AudioToolbox
 
-/// Small helpers for reading Core Audio object properties.
 enum CoreAudioUtils {
 
     static let systemObject = AudioObjectID(kAudioObjectSystemObject)
@@ -14,8 +13,6 @@ enum CoreAudioUtils {
     ) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: element)
     }
-
-    // MARK: - Generic readers
 
     static func readUInt32(
         _ objectID: AudioObjectID,
@@ -81,9 +78,6 @@ enum CoreAudioUtils {
         return cf as String
     }
 
-    // MARK: - Convenience
-
-    /// Translates a Unix PID to a Core Audio process object.
     static func processObject(forPID pid: pid_t) -> AudioObjectID? {
         var addr = address(kAudioHardwarePropertyTranslatePIDToProcessObject)
         var inPID = pid
@@ -98,12 +92,10 @@ enum CoreAudioUtils {
         return value
     }
 
-    /// All Core Audio process objects known to coreaudiod.
     static func processObjectList() -> [AudioObjectID] {
         readObjectIDList(systemObject, kAudioHardwarePropertyProcessObjectList)
     }
 
-    /// All hardware devices that can output audio (have at least one output stream).
     static func outputDeviceIDs() -> [AudioObjectID] {
         readObjectIDList(systemObject, kAudioHardwarePropertyDevices).filter { dev in
             var addr = address(kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput)
@@ -117,7 +109,6 @@ enum CoreAudioUtils {
         readObjectID(systemObject, kAudioHardwarePropertyDefaultOutputDevice)
     }
 
-    /// All hardware devices that can capture audio (have input streams).
     static func inputDeviceIDs() -> [AudioObjectID] {
         readObjectIDList(systemObject, kAudioHardwarePropertyDevices).filter { dev in
             var addr = address(kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput)
@@ -139,8 +130,32 @@ enum CoreAudioUtils {
         readUInt32(deviceID, kAudioDevicePropertyTransportType)
     }
 
-    /// Hardware output volume (0...1) of a device, or nil when the device
-    /// has no volume control (e.g. multi-output devices like "All").
+    static func aggregateSubDeviceIDs(_ deviceID: AudioObjectID) -> [AudioObjectID] {
+        readObjectIDList(deviceID, kAudioAggregateDevicePropertyActiveSubDeviceList)
+    }
+
+    static func createMultiOutputDevice(name: String, subDeviceUIDs: [String]) throws -> AudioObjectID {
+        guard let mainUID = subDeviceUIDs.first else {
+            throw RouteError("A multi-output device needs at least one device.")
+        }
+        let description: [String: Any] = [
+            kAudioAggregateDeviceNameKey: name,
+            kAudioAggregateDeviceUIDKey: "soundtarget-multi-\(UUID().uuidString)",
+            kAudioAggregateDeviceIsStackedKey: true,
+            kAudioAggregateDeviceIsPrivateKey: false,
+            kAudioAggregateDeviceMainSubDeviceKey: mainUID,
+            kAudioAggregateDeviceSubDeviceListKey: subDeviceUIDs.map {
+                [kAudioSubDeviceUIDKey: $0, kAudioSubDeviceDriftCompensationKey: 1]
+            }
+        ]
+        var aggregateID = AudioObjectID(kAudioObjectUnknown)
+        let status = AudioHardwareCreateAggregateDevice(description as CFDictionary, &aggregateID)
+        guard status == noErr, aggregateID != kAudioObjectUnknown else {
+            throw RouteError("Could not create multi-output device (status \(status)).")
+        }
+        return aggregateID
+    }
+
     static func outputVolume(_ deviceID: AudioObjectID) -> Float? {
         var addr = address(
             kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
@@ -166,7 +181,6 @@ enum CoreAudioUtils {
         return status == noErr
     }
 
-    /// Input gain (0...1) of a capture device, or nil when not adjustable.
     static func inputVolume(_ deviceID: AudioObjectID) -> Float? {
         var addr = address(
             kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
@@ -192,8 +206,6 @@ enum CoreAudioUtils {
         return status == noErr
     }
 
-    /// Makes the given device the system default output (like clicking a
-    /// device in the native sound widget).
     static func setDefaultOutputDevice(_ deviceID: AudioObjectID) -> Bool {
         var addr = address(kAudioHardwarePropertyDefaultOutputDevice)
         var value = deviceID
@@ -208,8 +220,6 @@ enum CoreAudioUtils {
         readObjectID(systemObject, kAudioHardwarePropertyDefaultInputDevice)
     }
 
-    /// True when the device has active IO from any process — for an input
-    /// device this means "the microphone is in use".
     static func isDeviceRunningSomewhere(_ deviceID: AudioObjectID) -> Bool {
         (readUInt32(deviceID, kAudioDevicePropertyDeviceIsRunningSomewhere) ?? 0) != 0
     }

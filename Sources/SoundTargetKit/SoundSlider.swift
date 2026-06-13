@@ -7,9 +7,6 @@
 
 import SwiftUI
 
-/// Volume slider with icons on both sides (speaker by default).
-/// Speaks Double (SwiftUI's slider currency); callers convert to/from
-/// the engine's Float at the boundary.
 struct SoundSlider: View {
     var leadingSymbol = "speaker.fill"
     var trailingSymbol = "speaker.wave.3.fill"
@@ -21,7 +18,7 @@ struct SoundSlider: View {
             Image(systemName: leadingSymbol)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-                .frame(width: 16)   // fixed width keeps stacked sliders aligned
+                .frame(width: 16)
             Slider(
                 value: Binding(get: get, set: set),
                 in: 0...1
