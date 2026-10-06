@@ -11,27 +11,55 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 echo "==> Building (release)..."
-swift build -c release
+swift build -c release --product SoundController
+swift build -c release --product SoundControllerANCHelper
+swift build -c release --product SoundControllerSonyHelper
+swift build -c release --product SoundControllerBoseHelper
+
+echo "==> Building avbypass.dylib..."
+mkdir -p build
+clang -O2 -dynamiclib \
+    -o "build/avbypass.dylib" \
+    "Sources/SoundControllerANC/bypass.c" \
+    -framework CoreFoundation -framework Security
+codesign --force --sign - "build/avbypass.dylib"
 
 APP="build/SoundController.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 cp ".build/release/SoundController" "$APP/Contents/MacOS/SoundController"
+cp ".build/release/SoundControllerANCHelper" "$APP/Contents/MacOS/SoundControllerANCHelper"
+cp ".build/release/SoundControllerSonyHelper" "$APP/Contents/MacOS/SoundControllerSonyHelper"
+cp ".build/release/SoundControllerBoseHelper" "$APP/Contents/MacOS/SoundControllerBoseHelper"
+cp "build/avbypass.dylib" "$APP/Contents/MacOS/avbypass.dylib"
 cp "Resources/Info.plist" "$APP/Contents/Info.plist"
 cp "Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
 echo "==> Codesigning (ad-hoc)..."
+codesign --force --sign - "$APP/Contents/MacOS/avbypass.dylib"
+codesign --force --sign - "$APP/Contents/MacOS/SoundControllerANCHelper"
+codesign --force --sign - "$APP/Contents/MacOS/SoundControllerSonyHelper"
+codesign --force --sign - "$APP/Contents/MacOS/SoundControllerBoseHelper"
+codesign --force --sign - "$APP/Contents/MacOS/SoundController"
 codesign --force --deep --sign - "$APP"
+xattr -cr "$APP" 2>/dev/null || true
 
 echo "==> Done: $APP"
 
 if [[ "${1:-}" == "--run" ]]; then
-    # Quit any running copy first: 'open' won't replace a live instance,
-    # which leads to two identical menu bar icons and stale-build confusion.
     killall SoundController 2>/dev/null || true
     sleep 0.5
-    open "$APP"
+
+    # Always launch through LaunchServices. Starting Contents/MacOS/SoundController
+    # directly makes the terminal the TCC-responsible process, so macOS looks for
+    # NSAudioCaptureUsageDescription on the terminal and denies process-tap access.
+    open -n "$APP"
+    sleep 1
+    if ! pgrep -x SoundController >/dev/null 2>&1; then
+        echo "SoundController did not launch." >&2
+        exit 1
+    fi
 else
     # No --run: package the app into a styled, shareable .dmg with a
     # background image, large icons, and a drag-to-Applications layout.

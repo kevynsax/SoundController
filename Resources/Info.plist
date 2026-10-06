@@ -2,15 +2,14 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-
     <key>CFBundleExecutable</key>
-    <string>SoundTarget</string>
+    <string>SoundController</string>
     <key>CFBundleIdentifier</key>
-    <string>com.kevyn.soundtarget</string>
+    <string>com.kevyn.soundcontroller</string>
     <key>CFBundleName</key>
-    <string>SoundTarget</string>
+    <string>SoundController</string>
     <key>CFBundleDisplayName</key>
-    <string>SoundTarget</string>
+    <string>Sound Controller</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundlePackageType</key>
@@ -20,14 +19,14 @@
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
-    <string>14.4</string>
+    <string>26.0</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSAudioCaptureUsageDescription</key>
-    <string>SoundTarget needs to capture application audio in order to route it to the output device you choose and control its volume.</string>
+    <string>Sound Controller needs to capture application audio in order to route it to the output device you choose and control its volume.</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Sound Controller uses Bluetooth to detect connected headphones and control noise cancellation modes.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
-    <key>LSMinimumSystemVersion</key>
-    <string>26.0</string>
 </dict>
 </plist>

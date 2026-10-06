@@ -38,7 +38,7 @@ open Package.swift
 ./build-app.sh --run
 ```
 
-Builds `build/SoundTarget.app` (ad-hoc signed) and launches it, quitting any running copy first. To keep it permanently, drag it into `/Applications` and add it to Login Items.
+Builds `build/SoundController.app` (ad-hoc signed) and launches it through LaunchServices, quitting any running copy first. Do not run `build/SoundController.app/Contents/MacOS/SoundController` directly: macOS then attributes System Audio Recording permission to the terminal, and app routing is denied. To keep it permanently, drag it into `/Applications` and add it to Login Items.
 
 ## First use
 

@@ -99,6 +99,13 @@ final class DeviceRoute {
         status = AudioDeviceStart(aggregateID, ioProcID)
         guard status == noErr else {
             stop()
+            if status == kAudioDevicePermissionsError {
+                throw RouteError(
+                    "System Audio Recording access was denied. Launch Sound Controller as an app "
+                    + "and allow it in System Settings → Privacy & Security → "
+                    + "Screen & System Audio Recording."
+                )
+            }
             throw RouteError("Failed to start audio device (status \(status)).")
         }
     }

@@ -181,6 +181,15 @@ enum CoreAudioUtils {
         return status == noErr
     }
 
+    static func isOutputMuted(_ deviceID: AudioObjectID) -> Bool? {
+        readMute(deviceID, scope: kAudioObjectPropertyScopeOutput)
+    }
+
+    @discardableResult
+    static func setOutputMuted(_ muted: Bool, for deviceID: AudioObjectID) -> Bool {
+        setMute(muted, deviceID: deviceID, scope: kAudioObjectPropertyScopeOutput)
+    }
+
     static func inputVolume(_ deviceID: AudioObjectID) -> Float? {
         var addr = address(
             kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
@@ -204,6 +213,56 @@ enum CoreAudioUtils {
             UInt32(MemoryLayout<Float32>.size), &value
         )
         return status == noErr
+    }
+
+    static func isInputMuted(_ deviceID: AudioObjectID) -> Bool? {
+        readMute(deviceID, scope: kAudioObjectPropertyScopeInput)
+    }
+
+    @discardableResult
+    static func setInputMuted(_ muted: Bool, for deviceID: AudioObjectID) -> Bool {
+        setMute(muted, deviceID: deviceID, scope: kAudioObjectPropertyScopeInput)
+    }
+
+    private static func readMute(
+        _ deviceID: AudioObjectID,
+        scope: AudioObjectPropertyScope
+    ) -> Bool? {
+        let elements: [AudioObjectPropertyElement] = [
+            kAudioObjectPropertyElementMain, 1, 2
+        ]
+        for element in elements {
+            var addr = address(kAudioDevicePropertyMute, scope: scope, element: element)
+            var value: UInt32 = 0
+            var size = UInt32(MemoryLayout<UInt32>.size)
+            let status = AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &value)
+            if status == noErr {
+                return value != 0
+            }
+        }
+        return nil
+    }
+
+    @discardableResult
+    private static func setMute(
+        _ muted: Bool,
+        deviceID: AudioObjectID,
+        scope: AudioObjectPropertyScope
+    ) -> Bool {
+        let elements: [AudioObjectPropertyElement] = [
+            kAudioObjectPropertyElementMain, 1, 2
+        ]
+        var value: UInt32 = muted ? 1 : 0
+        var wrote = false
+        for element in elements {
+            var addr = address(kAudioDevicePropertyMute, scope: scope, element: element)
+            let status = AudioObjectSetPropertyData(
+                deviceID, &addr, 0, nil,
+                UInt32(MemoryLayout<UInt32>.size), &value
+            )
+            if status == noErr { wrote = true }
+        }
+        return wrote
     }
 
     static func setDefaultOutputDevice(_ deviceID: AudioObjectID) -> Bool {

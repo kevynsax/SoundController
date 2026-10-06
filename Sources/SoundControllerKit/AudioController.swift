@@ -13,11 +13,16 @@ public final class AudioController: ObservableObject {
     @Published private(set) var micInUse = false
     @Published private(set) var defaultDeviceName: String = ""
     @Published private(set) var systemVolume: Float?
+    @Published private(set) var systemMuted = false
     @Published private(set) var inputVolume: Float?
+    @Published private(set) var inputMuted = false
     @Published private(set) var assignments: [String: String] = [:]
     @Published private(set) var deviceVolumes: [String: Float] = [:]
     @Published private(set) var aggregateSubDevices: [String: [OutputDevice]] = [:]
     @Published private(set) var hardwareVolumes: [AudioObjectID: Float] = [:]
+    @Published private(set) var hardwareMuted: [AudioObjectID: Bool] = [:]
+    @Published private(set) var noiseControlModes: [NoiseControlMode] = []
+    @Published private(set) var noiseControlMode: NoiseControlMode?
     @Published var lastError: String?
     @Published private(set) var diagnostics: String = ""
 
@@ -29,8 +34,15 @@ public final class AudioController: ObservableObject {
     private var listenerBlocks: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
 
     public init() {
-        if SMAppService.mainApp.status != .enabled {
-            try? SMAppService.mainApp.register()
+        // Only the installed copy in /Applications should launch at login.
+        // Dev builds (e.g. run from the project's build folder) must not
+        // register themselves, and should clean up a stale registration.
+        if Bundle.main.bundlePath.hasPrefix("/Applications/") {
+            if SMAppService.mainApp.status != .enabled {
+                try? SMAppService.mainApp.register()
+            }
+        } else if SMAppService.mainApp.status == .enabled {
+            try? SMAppService.mainApp.unregister()
         }
         refresh()
         installListeners()
@@ -53,6 +65,9 @@ public final class AudioController: ObservableObject {
     }
 
     public var menuBarSymbolName: String {
+        if systemMuted {
+            return "speaker.slash.fill"
+        }
         guard let def = devices.first(where: \.isDefault) else { return "speaker.wave.2" }
         switch def.transport {
         case kAudioDeviceTransportTypeAggregate,
@@ -80,10 +95,27 @@ public final class AudioController: ObservableObject {
         hardwareVolumes[deviceID]
     }
 
+    func isHardwareMuted(for deviceID: AudioObjectID) -> Bool {
+        hardwareMuted[deviceID] ?? false
+    }
+
     func setHardwareVolume(_ volume: Float, for device: OutputDevice) {
         if CoreAudioUtils.setOutputVolume(volume, for: device.id) {
             hardwareVolumes[device.id] = volume
+            if volume > 0, isHardwareMuted(for: device.id) {
+                setHardwareMuted(false, for: device)
+            }
         }
+    }
+
+    func setHardwareMuted(_ muted: Bool, for device: OutputDevice) {
+        if CoreAudioUtils.setOutputMuted(muted, for: device.id) {
+            hardwareMuted[device.id] = muted
+        }
+    }
+
+    func toggleHardwareMute(for device: OutputDevice) {
+        setHardwareMuted(!isHardwareMuted(for: device.id), for: device)
     }
 
     @discardableResult
@@ -149,13 +181,58 @@ public final class AudioController: ObservableObject {
         guard let defaultID = CoreAudioUtils.defaultOutputDeviceID() else { return }
         if CoreAudioUtils.setOutputVolume(volume, for: defaultID) {
             systemVolume = volume
+            if volume > 0, systemMuted {
+                setSystemMuted(false)
+            }
         }
+    }
+
+    func setSystemMuted(_ muted: Bool) {
+        guard let defaultID = CoreAudioUtils.defaultOutputDeviceID() else { return }
+        if CoreAudioUtils.setOutputMuted(muted, for: defaultID) {
+            systemMuted = muted
+        }
+    }
+
+    func toggleSystemMute() {
+        setSystemMuted(!systemMuted)
     }
 
     func setInputVolume(_ volume: Float) {
         guard let defaultID = CoreAudioUtils.defaultInputDeviceID() else { return }
         if CoreAudioUtils.setInputVolume(volume, for: defaultID) {
             inputVolume = volume
+            if volume > 0, inputMuted {
+                setInputMuted(false)
+            }
+        }
+    }
+
+    func setInputMuted(_ muted: Bool) {
+        guard let defaultID = CoreAudioUtils.defaultInputDeviceID() else { return }
+        if CoreAudioUtils.setInputMuted(muted, for: defaultID) {
+            inputMuted = muted
+        }
+    }
+
+    func toggleInputMute() {
+        setInputMuted(!inputMuted)
+    }
+
+    func setNoiseControlMode(_ mode: NoiseControlMode) {
+        noiseControlMode = mode
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ok = ListeningModeController.setMode(mode)
+            DispatchQueue.main.async {
+                if ok {
+                    self.noiseControlMode = mode
+                    self.lastError = nil
+                } else {
+                    self.lastError = ListeningModeController.lastErrorMessage
+                        ?? "Could not change noise control mode."
+                    self.refreshNoiseControl()
+                }
+            }
         }
     }
 
@@ -237,6 +314,7 @@ public final class AudioController: ObservableObject {
 
         setIfChanged(\.defaultDeviceName, devices.first(where: \.isDefault)?.name ?? "")
         setIfChanged(\.systemVolume, defaultID.flatMap { CoreAudioUtils.outputVolume($0) })
+        setIfChanged(\.systemMuted, defaultID.flatMap { CoreAudioUtils.isOutputMuted($0) } ?? false)
 
         var aggregates: [String: [OutputDevice]] = [:]
         for device in devices where device.transport == kAudioDeviceTransportTypeAggregate {
@@ -248,12 +326,17 @@ public final class AudioController: ObservableObject {
         setIfChanged(\.aggregateSubDevices, aggregates)
 
         var volumes: [AudioObjectID: Float] = [:]
+        var mutes: [AudioObjectID: Bool] = [:]
         for device in devices {
             if let volume = CoreAudioUtils.outputVolume(device.id) {
                 volumes[device.id] = volume
             }
+            if let muted = CoreAudioUtils.isOutputMuted(device.id) {
+                mutes[device.id] = muted
+            }
         }
         setIfChanged(\.hardwareVolumes, volumes)
+        setIfChanged(\.hardwareMuted, mutes)
 
         let defaultInputID = CoreAudioUtils.defaultInputDeviceID()
         var inputs: [OutputDevice] = []
@@ -273,7 +356,16 @@ public final class AudioController: ObservableObject {
             $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         })
         setIfChanged(\.inputVolume, defaultInputID.flatMap { CoreAudioUtils.inputVolume($0) })
+        setIfChanged(\.inputMuted, defaultInputID.flatMap { CoreAudioUtils.isInputMuted($0) } ?? false)
         setIfChanged(\.micInUse, defaultInputID.map { CoreAudioUtils.isDeviceRunningSomewhere($0) } ?? false)
+
+        refreshNoiseControl()
+    }
+
+    private func refreshNoiseControl() {
+        let modes = ListeningModeController.availableModes()
+        setIfChanged(\.noiseControlModes, modes)
+        setIfChanged(\.noiseControlMode, ListeningModeController.currentMode())
     }
 
     private func refreshApps() {

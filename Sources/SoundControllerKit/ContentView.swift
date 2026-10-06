@@ -141,6 +141,8 @@ public struct ContentView: View {
 
             if controller.defaultSubDevices.isEmpty {
                 SoundSlider(
+                    isMuted: controller.systemMuted,
+                    onLeadingTap: { controller.toggleSystemMute() },
                     get: { Double(controller.systemVolume ?? 1) },
                     set: { controller.setSystemVolume(Float($0)) }
                 )
@@ -154,6 +156,8 @@ public struct ContentView: View {
                             .frame(width: 90, alignment: .leading)
                         SoundSlider(
                             leadingSymbol: sub.symbolName,
+                            isMuted: controller.isHardwareMuted(for: sub.id),
+                            onLeadingTap: { controller.toggleHardwareMute(for: sub) },
                             get: { Double(controller.hardwareVolume(for: sub.id) ?? 1) },
                             set: { controller.setHardwareVolume(Float($0), for: sub) }
                         )
@@ -162,10 +166,17 @@ public struct ContentView: View {
                 }
             }
 
+            if !controller.noiseControlModes.isEmpty {
+                noiseControlPicker
+            }
+
             if controller.micInUse {
                 SoundSlider(
                     leadingSymbol: "mic",
+                    mutedSymbol: "mic.slash",
                     trailingSymbol: "mic.fill",
+                    isMuted: controller.inputMuted,
+                    onLeadingTap: { controller.toggleInputMute() },
                     get: { Double(controller.inputVolume ?? 1) },
                     set: { controller.setInputVolume(Float($0)) }
                 )
@@ -173,6 +184,60 @@ public struct ContentView: View {
             }
         }
         .padding(16)
+    }
+
+    private var noiseControlPicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Noise Control")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 6) {
+                ForEach(controller.noiseControlModes) { mode in
+                    Button {
+                        controller.setNoiseControlMode(mode)
+                    } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: mode.symbolName)
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(shortNoiseTitle(mode))
+                                .font(.system(size: 9, weight: .medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(controller.noiseControlMode == mode
+                                      ? Color.white.opacity(0.95)
+                                      : Color.primary.opacity(0.06))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(
+                                    controller.noiseControlMode == mode
+                                    ? Color.white
+                                    : Color.clear,
+                                    lineWidth: 1
+                                )
+                        )
+                        .foregroundStyle(controller.noiseControlMode == mode ? Color.black : .primary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(mode.title)
+                }
+            }
+        }
+    }
+
+    private func shortNoiseTitle(_ mode: NoiseControlMode) -> String {
+        switch mode {
+        case .off: return "Off"
+        case .noiseCancellation: return "ANC"
+        case .transparency: return "Ambient"
+        case .adaptive: return "Adaptive"
+        }
     }
 
     private var footer: some View {
